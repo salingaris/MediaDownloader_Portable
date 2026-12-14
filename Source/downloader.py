@@ -268,81 +268,72 @@ class UniversalDownloaderApp(ctk.CTk):
         self.log(f"Running spotdl for: {url}")
 
         # Never run `sys.executable -m spotdl` when frozen, because sys.executable is this app.
-        if getattr(sys, "frozen", False):
-            spotdl_bin = shutil.which("spotdl")
-            if spotdl_bin:
-                cmd = [spotdl_bin, *args]
-                self.log(f"[CMD] {' '.join(cmd)}")
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(standalone_dir),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    self.log(line)
-                rc = proc.wait()
-                if rc != 0:
-                    self.log(
-                        f"[WARN] spotdl exited with status {rc}; check log above for skipped/failed tracks."
-                    )
-                return
+        spotdl_bin = shutil.which("spotdl")
+        if not spotdl_bin and not getattr(sys, "frozen", False):
+            candidate_bin = Path(sys.executable).resolve().parent / (
+                "spotdl.exe" if os.name == "nt" else "spotdl"
+            )
+            if candidate_bin.exists():
+                spotdl_bin = str(candidate_bin)
 
-        try:
-            from spotdl import console_entry_point
-        except ImportError as exc:
-            raise RuntimeError(
-                "spotdl is not available in this environment/build. "
-                "Install spotdl or include it in your build."
-            ) from exc
-
-        class _LogStream:
-            def __init__(self, logger_fn: Any) -> None:
-                self._logger_fn = logger_fn
-                self._buf = ""
-
-            def write(self, data: str) -> int:
-                self._buf += data
-                while "\n" in self._buf:
-                    line, self._buf = self._buf.split("\n", 1)
-                    self._logger_fn(line)
-                return len(data)
-
-            def flush(self) -> None:
-                if self._buf.strip():
-                    self._logger_fn(self._buf)
-                    self._buf = ""
-
-        old_cwd = os.getcwd()
-        old_argv = sys.argv[:]
-        old_stdout = sys.stdout
-        old_stderr = sys.stderr
-        stream = _LogStream(self.log)
-
-        try:
-            os.chdir(standalone_dir)
-            sys.argv = ["spotdl", *args]
-            sys.stdout = stream
-            sys.stderr = stream
-            console_entry_point()
-        except SystemExit as exc:
-            stream.flush()
-            if exc.code not in (0, None):
+        if spotdl_bin:
+            cmd = [spotdl_bin, *args]
+            self.log(f"[CMD] {' '.join(cmd)}")
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(standalone_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                self.log(line)
+            rc = proc.wait()
+            if rc != 0:
                 self.log(
-                    f"[WARN] spotdl exited with code {exc.code}; continuing past any failed tracks."
+                    f"[WARN] spotdl exited with status {rc}; some tracks may have been skipped or failed."
                 )
-        finally:
-            stream.flush()
-            os.chdir(old_cwd)
-            sys.argv = old_argv
-            sys.stdout = old_stdout
-            sys.stderr = old_stderr
+            return
+
+        if getattr(sys, "frozen", False):
+            raise RuntimeError(
+                "spotdl executable was not found in PATH for this frozen build."
+            )
+
+        python_bin = shutil.which("python3") or shutil.which("python")
+        if python_bin and Path(python_bin).resolve() != Path(sys.executable).resolve():
+            cmd = [python_bin, "-m", "spotdl", *args]
+            self.log(f"[CMD] {' '.join(cmd)}")
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(standalone_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                self.log(line)
+            rc = proc.wait()
+            if rc != 0:
+                self.log(
+                    f"[WARN] spotdl exited with status {rc}; some tracks may have been skipped or failed."
+                )
+            return
+
+        raise RuntimeError(
+            "Could not locate a standalone spotdl command or external Python interpreter."
+        )
 
     def _download_ytdlp(self, url: str, mode: str, fmt: str, quality: str, bitrate: str) -> None:
         standalone_dir = self.downloads_dir / "Standalone Downloads"
         standalone_dir.mkdir(parents=True, exist_ok=True)
+
+        cookie_file = self.portable_root / "cookies.txt"
+        use_cookies = cookie_file.exists() and cookie_file.is_file()
 
         probe_opts: dict[str, Any] = {
             "quiet": True,
@@ -351,6 +342,9 @@ class UniversalDownloaderApp(ctk.CTk):
             "ignoreerrors": True,
             "nocolor": True,
         }
+        if use_cookies:
+            probe_opts["cookiefile"] = str(cookie_file)
+
         with yt_dlp.YoutubeDL(probe_opts) as ydl:
             info = ydl.extract_info(url, download=False)
 
@@ -379,14 +373,17 @@ class UniversalDownloaderApp(ctk.CTk):
             "noplaylist": not is_playlist,
             "ignoreerrors": True,
             "nocolor": True,
-            "retries": 5,
-            "fragment_retries": 5,
-            "sleep_interval": 1,
-            "max_sleep_interval": 3,
+            "retries": 3,
+            "fragment_retries": 3,
+            "sleep_requests": 1,
+            "sleep_interval": 3,
+            "max_sleep_interval": 8,
             "progress_hooks": [_progress_hook],
             "quiet": True,
             "no_warnings": True,
         }
+        if use_cookies:
+            ydl_opts["cookiefile"] = str(cookie_file)
 
         if self.ffmpeg_path:
             ydl_opts["ffmpeg_location"] = str(self.ffmpeg_path.parent)
