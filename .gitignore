@@ -1,0 +1,18 @@
+# Portable builds, virtual environments, and downloaded media
+Downloads/
+Windows/
+Linux/
+build/
+dist/
+*.spec
+Source/.venv_win/
+Source/.venv_lin/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/__pycache__/
+*.pyc
+venv/
+.venv/
+dist/
+build/
